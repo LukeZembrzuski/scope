@@ -11,6 +11,7 @@ import {
 } from "@xyflow/react";
 import type { Connection, Edge, Node, ReactFlowInstance } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
+import { Camera, Workflow, Monitor, SlidersHorizontal, Trash2, Type, Hash, ToggleLeft } from "lucide-react";
 
 import { SourceNode } from "./SourceNode";
 import { PipelineNode } from "./PipelineNode";
@@ -19,7 +20,6 @@ import { ValueNode } from "./ValueNode";
 import { NodeParametersPanel } from "./NodeParametersPanel";
 import { CustomEdge } from "./CustomEdge";
 import { ContextMenu } from "./ContextMenu";
-import { AddNodeModal } from "./AddNodeModal";
 import { NODE_TOKENS } from "./node-ui";
 import {
   graphConfigToFlow,
@@ -127,7 +127,7 @@ export function GraphEditor({
   const [pipelineSchemas, setPipelineSchemas] = useState<
     Record<string, PipelineSchemaInfo>
   >({});
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
   const [nodeParams, setNodeParams] = useState<
     Record<string, Record<string, unknown>>
   >({});
@@ -139,7 +139,6 @@ export function GraphEditor({
     nodeId?: string;
   } | null>(null);
 
-  const [showAddNodeModal, setShowAddNodeModal] = useState(false);
   const [pendingNodePosition, setPendingNodePosition] = useState<{
     x: number;
     y: number;
@@ -542,17 +541,14 @@ export function GraphEditor({
     [pendingNodePosition, addSourceNode, addPipelineNode, addSinkNode, addValueNode]
   );
 
-  const handleDeleteNode = useCallback(
-    (nodeId: string) => {
-      setNodes(nds => nds.filter(n => n.id !== nodeId));
-      setEdges(eds =>
-        eds.filter(e => e.source !== nodeId && e.target !== nodeId)
-      );
-      if (selectedNodeId === nodeId) {
-        setSelectedNodeId(null);
-      }
+  const handleDeleteNodes = useCallback(
+    (nodeIds: string[]) => {
+      const idSet = new Set(nodeIds);
+      setNodes(nds => nds.filter(n => !idSet.has(n.id)));
+      setEdges(eds => eds.filter(e => !idSet.has(e.source) && !idSet.has(e.target)));
+      setSelectedNodeIds(prev => prev.filter(id => !idSet.has(id)));
     },
-    [setNodes, setEdges, selectedNodeId]
+    [setNodes, setEdges]
   );
 
   const initialLoadDone = useRef(false);
@@ -589,7 +585,7 @@ export function GraphEditor({
       setNodes([]);
       setEdges([]);
       setGraphSource(null);
-      setSelectedNodeId(null);
+      setSelectedNodeIds([]);
       setStatus("Graph cleared");
       onGraphClear?.();
     } catch (err) {
@@ -676,10 +672,11 @@ export function GraphEditor({
     setStatus("Graph exported");
   }, [nodes, edges]);
 
-  const selectedNode = nodes.find(n => n.id === selectedNodeId);
+  const singleSelectedNode =
+    selectedNodeIds.length === 1 ? nodes.find(n => n.id === selectedNodeIds[0]) : null;
   const selectedPipelineId =
-    selectedNode?.data.nodeType === "pipeline"
-      ? (selectedNode.data.pipelineId as string | null)
+    singleSelectedNode?.data.nodeType === "pipeline"
+      ? (singleSelectedNode.data.pipelineId as string | null)
       : null;
 
   return (
@@ -744,11 +741,10 @@ export function GraphEditor({
             onInit={(instance) => {
               reactFlowInstanceRef.current = instance;
             }}
-            onNodeClick={(_event, node) => setSelectedNodeId(node.id)}
-            onPaneClick={() => {
-              setSelectedNodeId(null);
-              setContextMenu(null);
-            }}
+            onSelectionChange={({ nodes: selected }) =>
+              setSelectedNodeIds(selected.map(n => n.id))
+            }
+            onPaneClick={() => setContextMenu(null)}
             onPaneContextMenu={onPaneContextMenu}
             onNodeContextMenu={onNodeContextMenu}
             nodeTypes={nodeTypes}
@@ -766,49 +762,80 @@ export function GraphEditor({
               x={contextMenu.x}
               y={contextMenu.y}
               onClose={() => setContextMenu(null)}
+              header={contextMenu.type === "pane" ? "Create" : undefined}
               items={
                 contextMenu.type === "pane"
                   ? [
                       {
-                        label: "+ Add node",
-                        onClick: () => {
-                          setShowAddNodeModal(true);
-                        },
+                        label: "Source",
+                        icon: <Camera />,
+                        onClick: () => handleNodeTypeSelect("source"),
                       },
-                    ]
-                  : [
                       {
-                        label: "Delete node",
-                        onClick: () => {
-                          if (contextMenu.nodeId) {
-                            handleDeleteNode(contextMenu.nodeId);
-                          }
-                        },
-                        danger: true,
+                        label: "Pipeline",
+                        icon: <Workflow />,
+                        onClick: () => handleNodeTypeSelect("pipeline"),
+                      },
+                      {
+                        label: "Sink",
+                        icon: <Monitor />,
+                        onClick: () => handleNodeTypeSelect("sink"),
+                      },
+                      {
+                        label: "Primitive",
+                        icon: <SlidersHorizontal />,
+                        children: [
+                          {
+                            label: "String",
+                            icon: <Type />,
+                            onClick: () => handleNodeTypeSelect("value", "string"),
+                          },
+                          {
+                            label: "Number",
+                            icon: <Hash />,
+                            onClick: () => handleNodeTypeSelect("value", "number"),
+                          },
+                          {
+                            label: "Boolean",
+                            icon: <ToggleLeft />,
+                            onClick: () => handleNodeTypeSelect("value", "boolean"),
+                          },
+                        ],
                       },
                     ]
+                  : (() => {
+                      const clickedId = contextMenu.nodeId;
+                      const isInSelection =
+                        !!clickedId && selectedNodeIds.includes(clickedId);
+                      const idsToDelete =
+                        isInSelection && selectedNodeIds.length > 1
+                          ? selectedNodeIds
+                          : clickedId
+                            ? [clickedId]
+                            : [];
+                      const count = idsToDelete.length;
+                      return [
+                        {
+                          label: count > 1 ? `Delete ${count} nodes` : "Delete",
+                          icon: <Trash2 />,
+                          onClick: () => handleDeleteNodes(idsToDelete),
+                          danger: true,
+                        },
+                      ];
+                    })()
               }
             />
           )}
-
-          <AddNodeModal
-            open={showAddNodeModal}
-            onClose={() => {
-              setShowAddNodeModal(false);
-              setPendingNodePosition(null);
-            }}
-            onSelectNodeType={handleNodeTypeSelect}
-          />
         </div>
       </div>
 
-      {selectedNodeId && selectedPipelineId && (
+      {singleSelectedNode && selectedPipelineId && (
         <div className={`w-72 border-l ${NODE_TOKENS.panelBorder} ${NODE_TOKENS.panelBackground} overflow-y-auto`}>
           <NodeParametersPanel
             pipelineId={selectedPipelineId}
-            nodeId={selectedNodeId}
+            nodeId={singleSelectedNode.id}
             pipelineSchemas={pipelineSchemas}
-            parameterValues={nodeParams[selectedNodeId] || {}}
+            parameterValues={nodeParams[singleSelectedNode.id] || {}}
             onParameterChange={handleNodeParameterChange}
             isStreaming={isStreaming}
           />
